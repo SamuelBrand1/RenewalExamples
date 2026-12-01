@@ -135,25 +135,34 @@ end
     tangent_mode(t, θ::AbstractVector{<:AbstractFloat})
 
 Damped Gauss–Newton search for `ẑ(θ)`. Returns `(ẑ, cholesky(P_GN), converged)`.
+
+It warm-starts from the last converged mode, or from `z = 0` if that has the
+higher log joint. A big move in `(α, ℓ)` changes `L_θ`, so the old `z` can
+land far from the new mode. If the search does not converge, it is retried
+once from `z = 0`.
 """
 function tangent_mode(t::TangentLaplaceMarginal, θ::AbstractVector{<:AbstractFloat})
     d = t.data
     h = unpack_hyper(θ)
     L = latent_factor(t.latent, h.α, h.ℓ)
     obj(w) = -logjoint_z(d, h, L, w)
-    z = copy(t.zcache)
-    fz = obj(z)
-    if !isfinite(fz)
-        fill!(z, 0)
-        fz = obj(z)
+    z0 = zeros(length(t.zcache))
+    f0 = obj(z0)
+    fw = obj(t.zcache)
+    warm = isfinite(fw) && !(fw > f0)
+    z, pc, converged = _gn_search(obj, d, h, L, warm ? copy(t.zcache) : z0, t.tol, t.maxiter)
+    if !converged && warm
+        z, pc, converged = _gn_search(obj, d, h, L, z0, t.tol, t.maxiter)
     end
+    converged && (t.zcache .= z)
+    return z, cholesky(Symmetric(pc.P)), converged
+end
+
+function _gn_search(obj, d, h, L, z, tol, maxiter)
+    fz = obj(z)
     pc = gn_pieces(d, h, L, z)
-    converged = false
-    for _ in 1:t.maxiter
-        if maximum(abs, pc.g) < t.tol
-            converged = true
-            break
-        end
+    for _ in 1:maxiter
+        maximum(abs, pc.g) < tol && return z, pc, true
         δ = cholesky(Symmetric(pc.P)) \ pc.g
         step = 1.0
         znew, fnew = z, fz
@@ -167,8 +176,7 @@ function tangent_mode(t::TangentLaplaceMarginal, θ::AbstractVector{<:AbstractFl
         z, fz = znew, fnew
         pc = gn_pieces(d, h, L, z)
     end
-    converged && (t.zcache .= z)
-    return z, cholesky(Symmetric(pc.P)), converged
+    return z, pc, false
 end
 
 struct _HessTag end

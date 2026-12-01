@@ -111,6 +111,21 @@ d = RenewalData(sim.y, d0.gi, d0.delay)
                 @test tl.nfail[] == 0
             end
 
+            @testset "exact precision and TMB gradient" begin
+                # the adjoint renewal is the transpose of the tangent map
+                R = expected_reports(d, L * z, h.logR0, h.logI0).R
+                q, w = randn(rng, n), randn(rng, n)
+                dμ = vec(d.conv(d.renewal(R; history = zeros(1, 1), add = permutedims(q))))
+                @test dot(w, dμ) ≈ dot(tangent_adjoint(d, R, w), q)
+                @test exact_precision(d, h, L, z) ≈ neg_hessian(d, h, L, z, :exact)
+                te = ExactTangentLaplaceMarginal(d, latent)
+                v, g = LogDensityProblems.logdensity_and_gradient(te, θ)
+                @test v ≈ lq
+                @test v ≈ logmarginal(te, θ)
+                @test g ≈ ForwardDiff.gradient(x -> logmarginal(t, x), θ) rtol = 1.0e-6
+                @test te.gn.nfail[] == 0
+            end
+
             @testset "diagnostics run" begin
                 hc = hessian_check(t, θ)
                 @test hc.λmin_gn >= 1 - 1.0e-8

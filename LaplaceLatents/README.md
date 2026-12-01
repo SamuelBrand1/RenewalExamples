@@ -37,6 +37,7 @@ project builds the Laplace marginal for that case and tests whether it pays:
 | [`src/model.jl`](src/model.jl) | `RenewalData`, the Turing model `renewal_gp`, `simulate`, `load_epinow2`. The renewal and delay are [ComposableRecurrences.jl](https://github.com/EpiAware/ComposableRecurrences.jl) `Recurrence` / `Convolution` operators |
 | [`src/laplace.jl`](src/laplace.jl) | `LaplaceMarginal`: Gauss–Newton mode solver, `ẑ(θ)` as an [ImplicitDifferentiation.jl](https://github.com/JuliaDecisionFocusedLearning/ImplicitDifferentiation.jl) `ImplicitFunction`, the log marginal with an `:exact` or `:gauss_newton` log-det, and the LogDensityProblems interface (first order) |
 | [`src/tangent.jl`](src/tangent.jl) | `TangentLaplaceMarginal`: the same Gauss–Newton Laplace marginal with analytic derivatives. The tangent-linear renewal (itself a `Recurrence`) gives the Jacobian, and the implicit-function solve uses the Gauss–Newton Cholesky with iterative refinement |
+| [`src/exact.jl`](src/exact.jl) | `ExactTangentLaplaceMarginal`: the exact-Hessian Laplace marginal. The exact precision comes from the tangent renewal plus one adjoint renewal, and the gradient follows TMB's recipe (one Mooncake reverse sweep for the log-det) |
 | [`src/fits.jl`](src/fits.jl) | `fit_joint` (Turing NUTS, Mooncake), `fit_laplace` (AdvancedHMC NUTS on `LaplaceMarginal` or `TangentLaplaceMarginal`), `fit_mld` (AdvancedHMC NUTS on [MarginalLogDensities.jl](https://github.com/ElOceanografo/MarginalLogDensities.jl)'s marginal with finite differences) |
 | [`src/diagnostics.jl`](src/diagnostics.jl) | `pareto_khat`, `hessian_check`, `cost_table` |
 | [`scripts/laplace-vs-joint.jl`](scripts/laplace-vs-joint.jl) | the Literate walkthrough: checks, fits on three datasets, figures |
@@ -95,7 +96,38 @@ That generic route forms the full m × m exact Hessian on every gradient
 
 It returns the same value as `LaplaceMarginal(...; hessian = :gauss_newton)`
 to round-off and the same gradient to ~1e-8, about 3× faster for HSGP and
-about 10× faster for the daily GP (see Findings).
+about 12× faster for the daily GP (see Findings).
+
+### The exact log-det, TMB-style
+
+`ExactTangentLaplaceMarginal` keeps the exact Hessian. It gets it, and its
+gradient, without nested AD.
+
+* **Exact precision from one adjoint pass.** With `w = s ./ μ`,
+  `P = I + Jᵀ diag(D + s) J − M`, where `M = Σₜ wₜ ∇²μₜ`. The second-order
+  tangent of the renewal is again a `Recurrence` with gain `R`, driven by
+  `qₜ = bₜ dIₜ[a] + aₜ dIₜ[b] − Iₜ aₜ bₜ` for latent directions `a` and `b`.
+  `M` only needs `w ⋅ d²μ`, which is linear in `q`. So one backward pass
+  `λ = (renewal ∘ delay)ᵀ w` gives every entry at once:
+  `M = Lᵀ Λ dI + dIᵀ Λ L − Lᵀ diag(λ ⊙ I) L`, with `Λ = diag(λ)`.
+  That costs a few `n × m` products: no `m²`-wide tangents and no AD.
+* **Gradient by the TMB recipe.**
+  * The log-det's derivative `½ tr(P⁻¹ ∂P)` is the gradient of
+    `½⟨S, P(z, θ)⟩` with `S = P⁻¹` fixed. One Mooncake reverse sweep through
+    the code above gives it for all of `(z, θ)`.
+  * One solve `λ_z = P⁻¹ ∂_z φ`, then forward mode in θ of
+    `log p(θ) + F − λ_zᵀ ∇_z F` at fixed `ẑ`, adds the explicit and
+    mode-dependence terms.
+  * One factorisation of `P` serves the value, `S` and the solve, so the
+    iterative refinement of the Gauss–Newton version is not needed.
+* **Where `P` is not positive definite,** which only happens far from the
+  posterior, it uses `log|det P|` via LU, as `LaplaceMarginal(:exact)` and
+  MarginalLogDensities do.
+
+It matches `LaplaceMarginal(...; hessian = :exact)` in value to round-off and
+in gradient to ~5e-8. A value and gradient costs about 1.5× the Gauss–Newton
+tangent target, and 16× (HSGP) to 140× (daily GP) less than the nested-AD
+exact route (see Findings).
 
 ## Running
 
@@ -134,6 +166,10 @@ Rscript data/export_epinow2.R
 * the tangent-linear Jacobian matches ForwardDiff, and `TangentLaplaceMarginal`
   matches the ImplicitDifferentiation Gauss–Newton marginal in value and
   gradient;
+* the adjoint renewal is the transpose of the tangent map (dot-product
+  test), the exact precision from it matches nested ForwardDiff, and
+  `ExactTangentLaplaceMarginal` matches the ImplicitDifferentiation exact
+  marginal in value and gradient;
 * the mode satisfies the conditions, and Pareto-k̂ is below 0.7 at a
   high-count θ.
 
@@ -144,65 +180,85 @@ From the full run of `scripts/laplace-vs-joint.jl`: 2 chains × (400 warm-up +
 Apple-silicon laptop. Tables are in [`results/`](results/) and figures in
 [`figures/`](figures/).
 
-**The Laplace marginal is right.** Ours agrees with MarginalLogDensities' to
-~1e-8 or better. The ImplicitDifferentiation gradient matches central finite
-differences to ~1e-6, and the tangent-linear gradient matches the
-ImplicitDifferentiation Gauss–Newton gradient to ~5e-9
-([`results/checks.csv`](results/checks.csv)).
+**The Laplace marginals are right** ([`results/checks.csv`](results/checks.csv)):
+
+* ours agrees with MarginalLogDensities' to ~1e-8 or better;
+* the ImplicitDifferentiation gradient matches central finite differences
+  to ~1e-6;
+* the Gauss–Newton tangent gradient matches the ImplicitDifferentiation
+  Gauss–Newton gradient to ~5e-9;
+* the TMB target matches the ImplicitDifferentiation exact target to ~5e-12
+  in value and ~5e-8 in gradient.
 
 Cost of one value and gradient at one θ on the high-count data:
 
-| target | HSGP (m = 25) | daily GP (m = 100) |
-|---|---|---|
-| Laplace + IFT (exact log-det) | 20 ms | 820 ms |
-| Laplace-GN + IFT | 2.3 ms | 46 ms |
-| Laplace-GN + tangent | **0.77 ms** | **4.0 ms** |
-| MarginalLogDensities, value only | 2.8 ms | 900 ms |
+| target | log-det | HSGP (m = 25) | daily GP (m = 100) |
+|---|---|---|---|
+| Laplace + IFT | exact | 20 ms | 810 ms |
+| **Laplace + TMB** | exact | **1.3 ms** | **6.0 ms** |
+| Laplace-GN + IFT | Gauss–Newton | 2.3 ms | 45 ms |
+| **Laplace-GN + tangent** | Gauss–Newton | **0.78 ms** | **3.9 ms** |
+| MarginalLogDensities, value only | exact | 2.6 ms | 770 ms |
 
-The tangent-linear target is 3× faster than ImplicitDifferentiation for HSGP
-and 11× faster for the daily GP. Finite differences need 10 values per
-gradient, so MarginalLogDensities pays about 10× its value cost.
+* The exact log-det through the tangent and adjoint renewals costs about
+  1.5× the Gauss–Newton tangent target. It is 16× (HSGP) and 140× (daily
+  GP) cheaper than the nested-AD exact route.
+* The Gauss–Newton tangent target is 3× (HSGP) and 12× (daily GP) faster
+  than ImplicitDifferentiation.
+* Finite differences need 10 values per gradient, so MarginalLogDensities
+  pays about 10× its value cost.
 
 **Marginalising removes the funnel.** Joint NUTS needs about 2⁹ leapfrog steps
 per draw on the synthetic data. On the EpiNow2 data it needs about 2¹⁰, which
 means it hits the maximum tree depth on most draws. It also has a few
-divergences (up to 9 per fit). Every Laplace fit needs 6–9 steps per draw and
+divergences (up to 9 per fit). Every Laplace fit needs 6–10 steps per draw and
 has at most one divergence.
 
-**The tangent-linear target wins on ESS per second**
-([`results/cost.csv`](results/cost.csv), min bulk ESS / wall time):
+**Both tangent targets win on ESS per second**
+([`results/cost.csv`](results/cost.csv), min bulk ESS / wall time; the
+multiple of joint NUTS in brackets):
 
-| data | HSGP joint | HSGP Laplace-GN + tangent | daily joint | daily Laplace-GN + tangent |
-|---|---|---|---|---|
-| synthetic, high counts | 5.1 | **14.3** (2.8×) | 1.0 | **4.6** (4.4×) |
-| synthetic, low counts | 8.9 | **14.6** (1.6×) | 1.0 | **4.0** (4.1×) |
-| EpiNow2 example | 4.1 | **9.1** (2.2×) | 0.48 | **3.2** (6.6×) |
+| data | HSGP joint | HSGP GN tangent | HSGP TMB (exact) | daily joint | daily GP GN tangent | daily GP TMB (exact) |
+|---|---|---|---|---|---|---|
+| synthetic, high | 5.1 | **31** (6×) | 19 (4×) | 1.0 | **6.7** (6×) | 4.5 (4×) |
+| synthetic, low | 8.9 | **38** (4×) | 25 (3×) | 0.43 | **6.8** (16×) | 6.2 (14×) |
+| EpiNow2 | 4.1 | **17** (4×) | 13 (3×) | 0.48 | 2.7 (5.6×) | **3.1** (6.5×) |
 
-The gain is largest for the daily GP, which is the most natural latent and
-the one EpiNow2 approximates with HSGP to keep joint sampling affordable.
-Under Laplace the daily GP costs about 3× the HSGP. Under joint NUTS it costs
-5–9×.
+* **Exact costs little.** The TMB target reaches 60–115% of the Gauss–Newton
+  target's ESS per second, so the exact Laplace marginal is affordable even
+  for the daily GP.
+* **The daily GP gains most.** It is the most natural latent, and the one
+  EpiNow2 approximates with HSGP to keep joint sampling affordable.
+* **Treat the multiples as approximate.** The joint fits ran in an earlier
+  session than the tangent fits, possibly while the machine was busier.
+  Leapfrog counts don't depend on load, and they differ by 50–150×.
 
 **Generic AD on the Laplace marginal does not pay.** "Laplace + IFT" uses the
 exact Hessian through ImplicitDifferentiation and nested ForwardDiff. It takes
 the same few steps per draw, but each gradient costs ~20 ms for HSGP, so it is
 *slower* than joint NUTS (0.9–2.2 ESS/s). For the daily GP it costs ~0.8 s per
-gradient, so it was not run. MarginalLogDensities with finite differences is
-worse again: 0.02–0.24 ESS/s, with R̂ up to 1.11 from a 100-draw chain. On
-the low-count data its hyperparameter marginals are visibly wrong: bimodal,
-with spikes away from the other fits. Finite-difference noise through an
-inner optimiser is not a gradient NUTS can use. Exact
-gradients are what make the marginal worth sampling, and exploiting the
+gradient, so it was not run.
+
+MarginalLogDensities with finite differences is worse again: 0.01–0.16 ESS/s
+from one 100-draw chain.
+
+* At high counts and on EpiNow2 it roughly finds the posterior.
+* At low counts it fails: R̂ is 1.7, there are 64 divergences, and the
+  hyperparameter marginals are bimodal, with spikes away from the other fits.
+* Finite-difference noise through an inner optimiser is not a gradient NUTS
+  can use.
+
+Exact gradients are what make the marginal worth sampling, and exploiting the
 renewal structure is what makes them cheap.
 
 **The Gaussian conditional holds up, with a caveat at low counts**
 ([`results/khat.csv`](results/khat.csv), [`figures/khat.png`](figures/khat.png)):
 
-* High counts and EpiNow2: median Pareto k̂ is 0.21–0.25, and no θ exceeds
-  0.65.
-* Low counts (single-digit reports early on): median k̂ is 0.35–0.41. For
-  each Gauss–Newton fit, 1 of 50 posterior θ reaches k̂ ≈ 0.7 (0.70 for HSGP,
-  0.72 for the daily GP).
+* High counts and EpiNow2: median Pareto k̂ is 0.21–0.27, and no θ exceeds
+  0.6.
+* Low counts (single-digit reports early on): median k̂ is 0.35–0.41. 0–2 of
+  50 posterior θ per fit reach k̂ ≈ 0.7–0.77. The exact and Gauss–Newton
+  Gaussians behave the same.
 * The maximum is the noisy part: with other importance-sampling seeds the
   same single θ has given anything from 0.68 to 1.0. The medians move by
   ~0.03.
@@ -210,23 +266,28 @@ renewal structure is what makes them cheap.
   nats.
 
 So the Laplace marginal is accurate where the posterior mass is. Very sparse
-data are where a correction (importance-weighting the θ draws, or a
-higher-order Laplace) would first be needed.
+data are where a correction would first be needed, such as importance
+weighting the θ draws or a higher-order Laplace.
 
-**The exact Hessian is positive definite and Gauss–Newton is enough**
-([`results/hessian.csv`](results/hessian.csv)). At the posterior median θ
-the smallest eigenvalue of the exact negative Hessian is ≈ 1, i.e. the prior's.
-The renewal's non-log-concave term never makes it indefinite. The relative gap
-to `I + JᵀDJ` is 2–6e-5 and moves `log q` by 0.003–0.013 nats. That is why
-the Gauss–Newton target is a sound default.
+**The exact Hessian is positive definite, and Gauss–Newton is close to it**
+([`results/hessian.csv`](results/hessian.csv)):
+
+* At the posterior median θ, the smallest eigenvalue of the exact negative
+  Hessian is ≈ 1, i.e. the prior's. The renewal's non-log-concave term never
+  makes it indefinite.
+* The relative gap to `I + JᵀDJ` is 2–6e-5, and it moves `log q` by
+  0.002–0.012 nats.
+
+Gauss–Newton is a sound approximation. With the TMB target, the exact
+log-det is cheap enough that there is little reason to approximate.
 
 **Posteriors agree.** The Rₜ ribbons and hyperparameter marginals of the joint
-and Laplace fits overlap on all three datasets, for both latents
+and all Laplace fits overlap on all three datasets, for both latents
 ([`figures/Rt.png`](figures/Rt.png),
 [`figures/hyperparameters.png`](figures/hyperparameters.png)). The synthetic
-fits cover the true values, except that both smooth over the short dip in
-Rₜ around day 35. The MarginalLogDensities fit is the only one that departs,
-and only at low counts.
+fits cover the true values, except that all of them smooth over the short
+dip in Rₜ around day 35. The MarginalLogDensities fit is the only one that
+departs, and only at low counts.
 
 ## Limitations of this first pass
 
@@ -236,29 +297,29 @@ and only at low counts.
 * The delay and generation interval are fixed. Uncertain delays add
   hyperparameters outside the latent Gaussian block, which suits this
   approach (more `θ`, same `z`) but makes finite differences costlier.
-* The exact-Hessian log-det under nested ForwardDiff is too slow for the
-  daily GP, which uses the Gauss–Newton log-det instead (`hessian_check`
-  measures the gap).
+* The nested-ForwardDiff exact target (`LaplaceMarginal(:exact)`) is too
+  slow for the daily GP, so the daily GP runs with the Gauss–Newton tangent
+  target and the TMB exact target only.
+* The "Laplace + IFT" fits are cached from before the mode search gained
+  its restart from `z = 0`. That only changes what happens when a warm start
+  fails, and those fits had at most one divergence, so they were not rerun.
 * The joint and Laplace fits run 2 chains of 400 + 400, and the
   MarginalLogDensities fit one chain of 100 + 100, to keep the script to
   tens of minutes. Read the ESS figures in that light.
 
 ## Next steps
 
-* **Exact log-det at tangent-linear cost, TMB-style.** The exact Hessian
-  adds `−Σₜ sₜ ∇²ηₜ` to Gauss–Newton. Following Kristensen et al. (2016,
-  §4.1), the trace term `½ tr(H⁻¹ ∂H)` is the gradient of `½⟨S, H(z, θ)⟩`
-  with `S = H⁻¹` held fixed. For the renewal, that is one reverse sweep
-  through `I + JᵀDJ − Σₜ sₜ∇²ηₜ`: the adjoint of the tangent-linear renewal
-  (which ComposableRecurrences' pullbacks provide), driven by a second-order
-  tangent. With one solve for `H⁻¹ h_z`, that gives the exact Laplace
-  gradient in reverse mode, at a small multiple of the cost of the value
-  and independent of the number of hyperparameters. TMB's sparse
-  inverse-subset saving does not apply here, because the renewal makes `H`
+* **A hand-written reverse sweep.** The TMB target's gradient costs about 9×
+  its value, against TMB's bound of ≤ 4×. Most of it is the generic Mooncake
+  sweep through `½⟨S, P(z, θ)⟩`. Writing that sweep by hand, as the adjoint
+  of the tangent and adjoint renewals, should close most of the gap. TMB's
+  sparse inverse-subset saving does not apply, because the renewal makes `P`
   dense.
-* **Reverse mode for many hyperparameters.** The current tangent target is
-  forward mode in θ, so its cost grows with p. With uncertain delays,
-  day-of-week effects or many strata, the reverse-mode version above wins.
+* **Many hyperparameters.** The TMB target's log-det term is already
+  reverse mode, but its explicit term, and the whole Gauss–Newton tangent
+  target, are forward mode in θ, so their cost grows with p. With uncertain
+  delays, day-of-week effects or many strata, that term should move to
+  reverse mode too.
 * **Upstream.** Offer gradients to MarginalLogDensities.jl, which tracks
   them in [issue #34](https://github.com/ElOceanografo/MarginalLogDensities.jl/issues/34):
   TMB's gradient, exposed as `LogDensityOrder{1}`, a ForwardDiff `Dual`

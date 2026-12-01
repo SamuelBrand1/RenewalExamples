@@ -6,8 +6,10 @@ The three fits compared in this project:
                model, NUTS (AdvancedHMC) with finite-difference gradients
   fit_laplace  NUTS (AdvancedHMC) over the hyperparameters of a Laplace
                marginal: `LaplaceMarginal` (ImplicitDifferentiation
-               gradients) or `TangentLaplaceMarginal` (tangent-linear
-               renewal, Gauss–Newton log-det)
+               gradients), `TangentLaplaceMarginal` (tangent-linear
+               renewal, Gauss–Newton log-det) or
+               `ExactTangentLaplaceMarginal` (tangent and adjoint renewals,
+               exact log-det, TMB gradient)
 
 All return a `FitResult` holding constrained hyperparameter draws as an
 MCMCChains `Chains`, R_t draws, wall time and sampler statistics.
@@ -142,27 +144,34 @@ end
                 n_samples = 500, n_adapts = 500, nchains = 2, nrt = 200)
 
 NUTS over the hyperparameters of a Laplace marginal with exact gradients:
-`target = :implicit` uses [`LaplaceMarginal`](@ref) (ImplicitDifferentiation,
-with the `:exact` or `:gauss_newton` log-det) and `target = :tangent` uses
-[`TangentLaplaceMarginal`](@ref) (tangent-linear renewal, Gauss–Newton
-log-det; `hessian` is ignored).
+
+* `target = :implicit` uses [`LaplaceMarginal`](@ref) (ImplicitDifferentiation,
+  with the `:exact` or `:gauss_newton` log-det);
+* `target = :tangent` uses [`TangentLaplaceMarginal`](@ref) (tangent-linear
+  renewal, Gauss–Newton log-det);
+* `target = :exact` uses [`ExactTangentLaplaceMarginal`](@ref) (tangent and
+  adjoint renewals, exact log-det, TMB gradient).
+
+`hessian` only applies to `:implicit`.
 """
 function fit_laplace(
         rng::AbstractRNG, d::RenewalData, latent::AbstractLatent;
         target = :implicit, hessian = :exact,
         n_samples = 500, n_adapts = 500, nchains = 2, nrt = 200
     )
-    target in (:implicit, :tangent) || throw(ArgumentError("unknown target $target"))
+    target in (:implicit, :tangent, :exact) || throw(ArgumentError("unknown target $target"))
     seeds = rand(rng, UInt, nchains)
     inits = [init_hyper(rng, d) for _ in 1:nchains]
     secs = @elapsed out = _over_chains(nchains) do c
         t = target === :tangent ? TangentLaplaceMarginal(d, latent) :
+            target === :exact ? ExactTangentLaplaceMarginal(d, latent) :
             LaplaceMarginal(d, latent; hessian)
         run_nuts(Xoshiro(seeds[c]), t, inits[c]; n_samples, n_adapts)
     end
     draws = first.(out)
     stats = reduce(vcat, last.(out))
     label = target === :tangent ? "Laplace-GN + tangent" :
+        target === :exact ? "Laplace + TMB" :
         hessian === :exact ? "Laplace + IFT" : "Laplace-GN + IFT"
     return FitResult(
         label, _hyper_chains(draws), _laplace_Rt(rng, d, latent, reduce(vcat, draws); nrt),

@@ -64,9 +64,11 @@ We compare these samplers on two latent GPs:
 | HSGP (M = 25, EpiNow2's default) | joint NUTS over ``(\theta, z)`` | Mooncake |
 | HSGP | NUTS over ``\theta`` on the exact-Hessian Laplace marginal | ImplicitDifferentiation + nested ForwardDiff |
 | HSGP | NUTS over ``\theta`` on the Gauss–Newton Laplace marginal | tangent-linear renewal + ForwardDiff over ``\theta`` |
+| HSGP | NUTS over ``\theta`` on the exact-Hessian Laplace marginal | tangent + adjoint renewals, TMB recipe (Mooncake sweep) |
 | HSGP | NUTS over ``\theta`` on MarginalLogDensities' marginal | finite differences |
 | daily GP (Matérn-3/2, one weight per day) | joint NUTS | Mooncake |
 | daily GP | NUTS over ``\theta`` on the Gauss–Newton Laplace marginal | tangent-linear renewal + ForwardDiff over ``\theta`` |
+| daily GP | NUTS over ``\theta`` on the exact-Hessian Laplace marginal | tangent + adjoint renewals, TMB recipe (Mooncake sweep) |
 
 Once ``z`` is integrated out there is no funnel left for the sampler, so the
 daily GP's dimension only affects the cost of the Hessian.
@@ -162,6 +164,8 @@ check_rows = map((HSGP(n_syn; M = 25), ExactGP(n_syn))) do latent
     tgn = LaplaceMarginal(d_check, latent; hessian = :gauss_newton)
     ttl = TangentLaplaceMarginal(d_check, latent)
     gtl = last(LogDensityProblems.logdensity_and_gradient(ttl, θ_check))
+    tex = ExactTangentLaplaceMarginal(d_check, latent)
+    vtmb, gtmb = tmb_value_and_gradient(tex, θ_check)
     ggn = ForwardDiff.gradient(x -> logmarginal(tgn, x), θ_check)
     mld = marginal_logdensity(d_check, latent)
     g = ForwardDiff.gradient(x -> logmarginal(t, x), θ_check)
@@ -172,9 +176,12 @@ check_rows = map((HSGP(n_syn; M = 25), ExactGP(n_syn))) do latent
         grad_rel_err = maximum(abs.(g .- gfd) ./ abs.(gfd)),
         gn_minus_exact_logq = logmarginal(tgn, θ_check) - logmarginal(t, θ_check),
         tangent_vs_implicit_grad = maximum(abs.(gtl .- ggn) ./ abs.(ggn)),
+        tmb_vs_implicit_logq = vtmb - logmarginal(t, θ_check),
+        tmb_vs_implicit_grad = maximum(abs.(gtmb .- g) ./ abs.(g)),
         ms_laplace_exact = 1000 * timed(() -> LogDensityProblems.logdensity_and_gradient(t, θ_check)),
         ms_laplace_gn = 1000 * timed(() -> LogDensityProblems.logdensity_and_gradient(tgn, θ_check)),
         ms_tangent_gn = 1000 * timed(() -> LogDensityProblems.logdensity_and_gradient(ttl, θ_check)),
+        ms_tmb_exact = 1000 * timed(() -> LogDensityProblems.logdensity_and_gradient(tex, θ_check)),
         ms_mld_value = 1000 * timed(() -> mld(θ_check)),
     )
 end
@@ -184,17 +191,26 @@ md"""
 The marginals agree to round-off and the gradients to finite-difference
 accuracy. The Gauss–Newton log-det (``I + J^\top D J``, which drops the
 second derivatives of ``\log \mu``) moves ``\log q`` by a few hundredths of a
-nat, which is why we use it for the daily GP. There the exact Hessian under
-nested ForwardDiff costs about a second per gradient. The tangent-linear
-target gives the same Gauss–Newton gradient several times faster than
-ImplicitDifferentiation. MarginalLogDensities' finite-difference gradient
-costs about ``2 \times 5`` evaluations of the value.
+nat. For the daily GP, the exact Hessian under nested ForwardDiff costs
+about a second per gradient. The tangent-linear target gives the same
+Gauss–Newton gradient several times faster than ImplicitDifferentiation.
+
+The TMB target (`ExactTangentLaplaceMarginal`) gives the *exact-Hessian*
+marginal and its gradient for little more than the Gauss–Newton cost:
+
+* the exact precision comes from the first-order tangent plus one adjoint
+  renewal;
+* the log-det's derivative comes from one reverse sweep (TMB §4.1);
+* one Cholesky serves the value, ``P^{-1}`` and the implicit-function solve.
+
+MarginalLogDensities' finite-difference gradient costs about ``2 \times 5``
+evaluations of the value.
 """
 
 md"""
 ## Fitting
 
-For each dataset we run the six samplers. Each fit is cached in `output/`;
+For each dataset we run the eight samplers. Each fit is cached in `output/`;
 set `LAPLACE_REFIT=true` to rerun them, or `LAPLACE_QUICK=true` for a quick
 smoke run with tiny chains. Chains run on threads when Julia starts with
 `-t`.
@@ -208,6 +224,7 @@ function fit_dataset(rng, ds)
         ("joint_hsgp", "HSGP", () -> fit_joint(rng, ds.d, hsgp; n_samples, n_adapts, nchains, nrt)),
         ("laplace_hsgp", "HSGP", () -> fit_laplace(rng, ds.d, hsgp; hessian = :exact, n_samples, n_adapts, nchains, nrt)),
         ("tangent_hsgp", "HSGP", () -> fit_laplace(rng, ds.d, hsgp; target = :tangent, n_samples, n_adapts, nchains, nrt)),
+        ("exact_hsgp", "HSGP", () -> fit_laplace(rng, ds.d, hsgp; target = :exact, n_samples, n_adapts, nchains, nrt)),
         (
             "mld_hsgp", "HSGP", () -> fit_mld(
                 rng, ds.d, hsgp; n_samples = cfg.mld_samples, n_adapts = cfg.mld_samples, nchains = 1, nrt
@@ -215,6 +232,7 @@ function fit_dataset(rng, ds)
         ),
         ("joint_daily", "Daily GP", () -> fit_joint(rng, ds.d, exact; n_samples, n_adapts, nchains, nrt)),
         ("tangent_daily", "Daily GP", () -> fit_laplace(rng, ds.d, exact; target = :tangent, n_samples, n_adapts, nchains, nrt)),
+        ("exact_daily", "Daily GP", () -> fit_laplace(rng, ds.d, exact; target = :exact, n_samples, n_adapts, nchains, nrt)),
     ]
     return map(specs) do (key, lat, fit)
         path = joinpath(OUTDIR, "fit_$(ds.name)_$(key)$(QUICK ? "_quick" : "").jls")
@@ -261,6 +279,7 @@ P^{-1})`` at each thinned ``\theta`` draw.
 const COLORS = Dict(
     "Joint NUTS" => :black, "Laplace + IFT" => :dodgerblue,
     "Laplace-GN + IFT" => :dodgerblue, "Laplace-GN + tangent" => :seagreen,
+    "Laplace + TMB" => :purple,
     "MLD + FiniteDiff" => :darkorange
 )
 
@@ -373,9 +392,9 @@ khat = reduce(
         fits = results[ds.name]
         rows = DataFrame[]
         for (lat, f) in fits
-            f.method in ("Laplace + IFT", "Laplace-GN + tangent") || continue
+            f.method in ("Laplace + IFT", "Laplace-GN + tangent", "Laplace + TMB") || continue
             latent = lat == "HSGP" ? HSGP(n; M = 25) : ExactGP(n)
-            hessian = f.method == "Laplace + IFT" ? :exact : :gauss_newton
+            hessian = f.method == "Laplace-GN + tangent" ? :gauss_newton : :exact
             ks = khat_draws(rng_khat, ds, latent, f; hessian)
             push!(rows, DataFrame(data = ds.name, latent = lat, method = f.method, khat = getfield.(ks, :khat), Δlogml = getfield.(ks, :Δlogml)))
         end
@@ -391,8 +410,8 @@ khat_summary = combine(
 report("khat", khat_summary)
 
 @df khat groupedboxplot(
-    :data, :khat; group = :latent .* " / " .* :method, ylabel = "Pareto k̂", legend = :topleft,
-    size = (800, 350), margin = 4Plots.mm
+    :data, :khat; group = :latent .* " / " .* :method, ylabel = "Pareto k̂", legend = :outerright,
+    size = (1000, 350), margin = 4Plots.mm
 )
 hline!([0.5]; color = :grey, ls = :dash, label = false)
 hline!([0.7]; color = :red, ls = :dash, label = false)

@@ -18,7 +18,7 @@ using ComposableRecurrences: Recurrence, Convolution
 using CSV: CSV
 using DataFrames: DataFrame
 using Dates: Date
-using DifferentiationInterface: DifferentiationInterface
+using DifferentiationInterface: DifferentiationInterface, Constant
 using ADTypes: AutoForwardDiff, AutoFiniteDiff, AutoMooncake
 using Distributions
 using DynamicPPL: DynamicPPL, @varname, InitFromParams
@@ -41,6 +41,7 @@ export RenewalData, renewal_gp, expected_reports, simulate, load_epinow2, priors
 export LaplaceMarginal, logmarginal, unpack_hyper, pack_hyper, laplace_gaussian,
     laplace_draw, logjoint_z, logprior_hyper, neg_hessian
 export TangentLaplaceMarginal, eta_jacobian, gn_pieces
+export ExactTangentLaplaceMarginal, exact_precision, tangent_adjoint, tmb_value_and_gradient
 export FitResult, fit_joint, fit_laplace, fit_mld, marginal_logdensity, run_nuts, init_hyper
 export pareto_khat, hessian_check, cost_table, Rt_summary
 
@@ -48,6 +49,7 @@ include("latents.jl")
 include("model.jl")
 include("laplace.jl")
 include("tangent.jl")
+include("exact.jl")
 include("fits.jl")
 include("diagnostics.jl")
 

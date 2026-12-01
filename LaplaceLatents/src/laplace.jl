@@ -115,36 +115,18 @@ function (s::ModeSolver)(θ::AbstractVector)
     h = unpack_hyper(θ)
     L = latent_factor(s.latent, h.α, h.ℓ)
     obj(w) = -logjoint_z(d, h, L, w)
-    z = copy(s.zcache)
-    fz = obj(z)
-    if !isfinite(fz)
-        fill!(z, 0)
-        fz = obj(z)
-    end
-    converged = false
-    iterations = 0
-    for it in 1:s.maxiter
-        iterations = it
-        g = ForwardDiff.gradient(obj, z)
-        if maximum(abs, g) < s.tol
-            converged = true
-            break
-        end
-        # Gauss–Newton (Fisher scoring) step: always a descent direction.
-        δ = -(Symmetric(neg_hessian(d, h, L, z, :gauss_newton)) \ g)
-        step = 1.0
-        znew, fnew = z, fz
-        while step > 1.0e-10
-            znew = z .+ step .* δ
-            fnew = obj(znew)
-            isfinite(fnew) && fnew <= fz + 1.0e-4 * step * dot(g, δ) + _ftol(fz) && break
-            step /= 2
-        end
-        step <= 1.0e-10 && break
-        z, fz = znew, fnew
+    # Same search as the tangent targets (`_gn_search` in src/tangent.jl):
+    # damped Gauss–Newton, warm-started from the last mode or from z = 0,
+    # whichever has the higher log joint, and retried from z = 0 if it fails.
+    z0 = zeros(length(s.zcache))
+    f0, fw = obj(z0), obj(s.zcache)
+    warm = isfinite(fw) && !(fw > f0)
+    z, _, converged = _gn_search(obj, d, h, L, warm ? copy(s.zcache) : z0, s.tol, s.maxiter)
+    if !converged && warm
+        z, _, converged = _gn_search(obj, d, h, L, z0, s.tol, s.maxiter)
     end
     converged && (s.zcache .= z)
-    return z, (; converged, iterations)
+    return z, (; converged)
 end
 
 """
