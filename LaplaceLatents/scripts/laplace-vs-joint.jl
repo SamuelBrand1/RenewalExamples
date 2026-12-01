@@ -41,7 +41,9 @@ algorithm assumes it is diagonal, so it does not apply as written. Instead:
 * ``\hat z(\theta)`` is an [ImplicitDifferentiation.jl](https://github.com/JuliaDecisionFocusedLearning/ImplicitDifferentiation.jl)
   `ImplicitFunction` (a Gauss–Newton solver, with ``\nabla_z \log p = 0`` as
   the conditions), so ForwardDiff gives the *exact* gradient of ``\log q``,
-  including the log-det term's dependence on ``\hat z(\theta)``;
+  including the log-det term's dependence on ``\hat z(\theta)``. This is the
+  gradient TMB computes in reverse mode ([Kristensen et al. 2016](https://doi.org/10.18637/jss.v070.i05),
+  §4.1, eqs. 7–8), here obtained by forward mode through the implicit function;
 * a faster version of the same target (`TangentLaplaceMarginal`) gets the
   Jacobian analytically. A perturbation of the latent satisfies
   ``dI_t = R_t \sum_s g_s dI_{t-s} + I_t\, df_t``, which is itself a
@@ -51,8 +53,9 @@ algorithm assumes it is diagonal, so it does not apply as written. Instead:
   refinement against exact Hessian–matrix products, so no dense exact
   Hessian is ever formed;
 * the result is checked against [MarginalLogDensities.jl](https://github.com/ElOceanografo/MarginalLogDensities.jl)'s
-  Laplace marginal of the same Turing model. That marginal cannot be
-  differentiated by AD, so sampling from it uses finite differences.
+  Laplace marginal of the same Turing model. The released version of that
+  marginal cannot be differentiated by AD, so sampling from it uses finite
+  differences.
 
 We compare these samplers on two latent GPs:
 
@@ -426,4 +429,14 @@ md"""
 ## Findings
 
 See the README for the discussion of the numbers this script produces.
+"""
+
+md"""
+## References
+
+* Rasmussen, C. E. and Williams, C. K. I. (2006). *Gaussian Processes for
+  Machine Learning*, ch. 3. MIT Press.
+* Kristensen, K., Nielsen, A., Berg, C. W., Skaug, H. and Bell, B. M. (2016).
+  TMB: Automatic differentiation and Laplace approximation. *Journal of
+  Statistical Software* 70(5), 1–21. [doi:10.18637/jss.v070.i05](https://doi.org/10.18637/jss.v070.i05)
 """

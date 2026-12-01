@@ -57,9 +57,17 @@ is ordinary code, differentiated with nested ForwardDiff. That gives the
 exact gradient, including the log-det's dependence on `ẑ(θ)`, which an
 envelope-theorem shortcut would miss.
 
+This is the gradient TMB computes (Kristensen et al. 2016, §4.1, eqs. 7–8).
+Writing `h(z, θ) = −log p + ½ log det H`, the derivative of `h(ẑ(θ), θ)` is
+`h_θ − h_z H⁻¹ ∂²_{zθ}(−log p)`. The log-det's own derivative is
+`½ tr(H⁻¹ ∂H)`. TMB evaluates both in reverse mode, using a sparse Cholesky
+and the inverse-subset algorithm, at no more than about 4× the cost of the
+Laplace value. The `h_z H⁻¹ …` term is not a detail. On the EpiNow2 model,
+dropping it turns the `log R₀` component of the gradient from 0.28 into −134.
+
 MarginalLogDensities.jl computes the same `log q` (the tests check agreement
-to 1e-10) but cannot be differentiated by AD. Its Turing docs sample it with
-finite differences, which is what `fit_mld` does.
+to 1e-10). The released version cannot be differentiated by AD, so its
+Turing docs sample it with finite differences, which is what `fit_mld` does.
 
 ### The tangent-linear version
 
@@ -237,17 +245,34 @@ and only at low counts.
 
 ## Next steps
 
-* **Exact log-det at tangent-linear cost.** The exact Hessian adds
-  `−Σₜ sₜ ∇²ηₜ` to Gauss–Newton. A second-order tangent of the renewal (again
-  a `Recurrence`, driven by products of first-order tangents) would give it
-  without nested AD.
-* **Reverse mode for many hyperparameters.** With uncertain delays,
-  day-of-week effects or many strata, p grows. Then the adjoint of the
-  tangent-linear renewal, which ComposableRecurrences' pullbacks provide,
-  plus one adjoint IFT solve beats width-p duals.
-* **Upstream.** Offer gradients to MarginalLogDensities.jl: wrap its
-  `optimize_marginal!` in an `ImplicitFunction` (the generic part of
-  `src/laplace.jl`), add a Dual-`v` method and a ChainRules `rrule`, and report
-  `LogDensityOrder{1}`. The Gauss–Newton-preconditioned refinement in
-  `src/tangent.jl` is also generic and would save MarginalLogDensities from
-  forming the dense exact Hessian.
+* **Exact log-det at tangent-linear cost, TMB-style.** The exact Hessian
+  adds `−Σₜ sₜ ∇²ηₜ` to Gauss–Newton. Following Kristensen et al. (2016,
+  §4.1), the trace term `½ tr(H⁻¹ ∂H)` is the gradient of `½⟨S, H(z, θ)⟩`
+  with `S = H⁻¹` held fixed. For the renewal, that is one reverse sweep
+  through `I + JᵀDJ − Σₜ sₜ∇²ηₜ`: the adjoint of the tangent-linear renewal
+  (which ComposableRecurrences' pullbacks provide), driven by a second-order
+  tangent. With one solve for `H⁻¹ h_z`, that gives the exact Laplace
+  gradient in reverse mode, at a small multiple of the cost of the value
+  and independent of the number of hyperparameters. TMB's sparse
+  inverse-subset saving does not apply here, because the renewal makes `H`
+  dense.
+* **Reverse mode for many hyperparameters.** The current tangent target is
+  forward mode in θ, so its cost grows with p. With uncertain delays,
+  day-of-week effects or many strata, the reverse-mode version above wins.
+* **Upstream.** Offer gradients to MarginalLogDensities.jl, which tracks
+  them in [issue #34](https://github.com/ElOceanografo/MarginalLogDensities.jl/issues/34):
+  TMB's gradient, exposed as `LogDensityOrder{1}`, a ForwardDiff `Dual`
+  method and a ChainRules `rrule`.
+  * Its generic `optimize_marginal!` also needs a fix: with current
+    Optimization.jl it either throws or ignores `v`.
+  * Our fits are unaffected by that bug, because DynamicPPL's extension
+    overrides the method.
+
+## References
+
+* Rasmussen, C. E. and Williams, C. K. I. (2006). *Gaussian Processes for
+  Machine Learning*, ch. 3. MIT Press.
+* Kristensen, K., Nielsen, A., Berg, C. W., Skaug, H. and Bell, B. M. (2016).
+  TMB: Automatic differentiation and Laplace approximation. *Journal of
+  Statistical Software* 70(5), 1–21.
+  [doi:10.18637/jss.v070.i05](https://doi.org/10.18637/jss.v070.i05)
