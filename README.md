@@ -1,7 +1,7 @@
 # RenewalExamples
 
 A monorepo of renewal-equation epidemic (Rt estimation) modelling examples, exploring
-different inference approaches and languages: Julia/Turing, the Birch probabilistic
+different inference approaches and languages: Julia/Turing (including Laplace-marginalised latent GPs), the Birch probabilistic
 programming language, and JAX. Each subproject below is self-contained with its own
 dependencies and README.
 
@@ -18,6 +18,18 @@ A Julia package of `Lux.jl` layers/cells for renewal-equation epidemic models:
 [`scripts/`](RenewalLayers/scripts/) has three runnable Literate.jl-style examples: generation-interval
 inference via Turing/NUTS with an AD-backend comparison, a basic `RenewalCell` simulation,
 and a renewal model with observation delay.
+
+### [`LaplaceLatents/`](LaplaceLatents/)
+
+Laplace-marginalised GP renewal models in Julia. The latent GP on log Rₜ (EpiNow2's HSGP, or an
+exact daily Matérn GP) is integrated out with a Laplace approximation and NUTS runs over the
+hyperparameters only. The renewal and delay steps are
+[ComposableRecurrences.jl](https://github.com/EpiAware/ComposableRecurrences.jl) operators, and the
+conditional mode is differentiated exactly with
+[ImplicitDifferentiation.jl](https://github.com/JuliaDecisionFocusedLearning/ImplicitDifferentiation.jl).
+The fits are compared with joint NUTS and with [MarginalLogDensities.jl](https://github.com/ElOceanografo/MarginalLogDensities.jl)
+(finite-difference gradients), with Pareto-k̂ and exact-vs-Gauss–Newton Hessian diagnostics, on
+synthetic data and EpiNow2's `example_confirmed`.
 
 ### [`RenewalBirch/`](RenewalBirch/)
 
@@ -51,6 +63,19 @@ particle filter and an SMC² (with UKF/EKF inner filters), across five model var
 | [ReverseDiff](https://github.com/JuliaDiff/ReverseDiff.jl) | automatic differentiation backend |
 | [StatsPlots](https://github.com/JuliaPlots/StatsPlots.jl) | plotting distributions |
 | [Turing](https://github.com/TuringLang/Turing.jl) | probabilistic programming / MCMC (NUTS) for parameter inference |
+
+### Julia (`LaplaceLatents/Project.toml`)
+
+| Package | Purpose |
+|---|---|
+| [ComposableRecurrences](https://github.com/EpiAware/ComposableRecurrences.jl) | renewal (`Recurrence`) and delay (`Convolution`) operators |
+| [ImplicitDifferentiation](https://github.com/JuliaDecisionFocusedLearning/ImplicitDifferentiation.jl) | exact gradients of the Laplace mode with respect to the hyperparameters |
+| [MarginalLogDensities](https://github.com/ElOceanografo/MarginalLogDensities.jl) | reference Laplace marginal of the Turing model (`DynamicPPL.marginalize`) |
+| [Turing](https://github.com/TuringLang/Turing.jl) / [DynamicPPL](https://github.com/TuringLang/DynamicPPL.jl) | the joint model and joint NUTS fits |
+| [AdvancedHMC](https://github.com/TuringLang/AdvancedHMC.jl) | NUTS on the marginal log densities |
+| [ForwardDiff](https://github.com/JuliaDiff/ForwardDiff.jl) / [Mooncake](https://github.com/chalk-lab/Mooncake.jl) / [FiniteDiff](https://github.com/JuliaDiff/FiniteDiff.jl) | nested forward-mode for the Laplace target, reverse-mode for joint fits, finite differences for the MarginalLogDensities route |
+| [PSIS](https://github.com/arviz-devs/PSIS.jl) | Pareto-k̂ diagnostic of the Laplace Gaussian as an importance proposal |
+| [Literate](https://github.com/fredrikekre/Literate.jl) | rendering the walkthrough script |
 
 ### Python (`smc-jax/pyproject.toml`)
 

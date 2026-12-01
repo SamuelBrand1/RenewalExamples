@@ -1,0 +1,19 @@
+data,latent,method,seconds,min_ess_bulk,min_ess_tail,ess_per_sec,max_rhat,divergences,leapfrog_steps
+synthetic_high,HSGP,Joint NUTS,79.7,404.0,404.0,5.06,1.003,1,405307
+synthetic_high,HSGP,Laplace + IFT,252.1,522.0,221.0,2.07,1.003,0,5576
+synthetic_high,HSGP,Laplace-GN + tangent,25.3,363.0,286.0,14.3,1.012,0,6088
+synthetic_high,HSGP,MLD + FiniteDiff,191.9,31.0,48.0,0.163,1.088,0,1268
+synthetic_high,Daily GP,Joint NUTS,431.4,447.0,417.0,1.04,1.004,3,408143
+synthetic_high,Daily GP,Laplace-GN + tangent,102.2,470.0,432.0,4.6,1.003,0,6204
+synthetic_low,HSGP,Joint NUTS,44.0,393.0,418.0,8.93,1.009,3,363653
+synthetic_low,HSGP,Laplace + IFT,257.3,565.0,426.0,2.2,1.014,0,5166
+synthetic_low,HSGP,Laplace-GN + tangent,41.1,599.0,489.0,14.6,1.016,0,5430
+synthetic_low,HSGP,MLD + FiniteDiff,146.6,2.0,NaN,0.0117,1.695,64,376
+synthetic_low,Daily GP,Joint NUTS,884.4,378.0,323.0,0.428,1.007,2,407824
+synthetic_low,Daily GP,Laplace-GN + tangent,126.9,512.0,319.0,4.03,1.018,0,5092
+epinow2,HSGP,Joint NUTS,116.6,479.0,463.0,4.11,1.005,5,768098
+epinow2,HSGP,Laplace + IFT,477.9,442.0,375.0,0.924,1.006,1,6795
+epinow2,HSGP,Laplace-GN + tangent,43.9,401.0,573.0,9.13,1.007,1,6163
+epinow2,HSGP,MLD + FiniteDiff,479.6,10.0,22.0,0.0201,1.113,0,1116
+epinow2,Daily GP,Joint NUTS,999.7,479.0,353.0,0.479,1.011,9,813037
+epinow2,Daily GP,Laplace-GN + tangent,163.5,519.0,415.0,3.18,1.004,0,6180
